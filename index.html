@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wiki Text Only</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/water.css@2/out/light.min.css">
+    <style>
+        body {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 1rem;
+        }
+        h1 {
+            margin-bottom: 0.25rem;
+        }
+        .subtitle {
+            color: #666;
+            margin-top: 0;
+            margin-bottom: 1.5rem;
+        }
+        .input-row {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+        }
+        .input-row input {
+            flex: 1;
+        }
+        .input-row button {
+            white-space: nowrap;
+        }
+        #status {
+            padding: 0.5rem;
+            margin-bottom: 1rem;
+            border-radius: 4px;
+            display: none;
+        }
+        #status.error {
+            display: block;
+            background: #fee;
+            color: #c00;
+            border: 1px solid #fcc;
+        }
+        #status.loading {
+            display: block;
+            background: #eef;
+            color: #44c;
+            border: 1px solid #ccf;
+        }
+        .output-controls {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 0.5rem;
+        }
+        .tab-btn {
+            padding: 0.4rem 0.8rem;
+            border: 1px solid #ccc;
+            background: #f5f5f5;
+            cursor: pointer;
+            border-radius: 4px 4px 0 0;
+            border-bottom: none;
+        }
+        .tab-btn.active {
+            background: #fff;
+            font-weight: bold;
+            border-bottom: 2px solid #fff;
+            margin-bottom: -1px;
+        }
+        #copy-btn {
+            margin-left: auto;
+        }
+        #output-area {
+            border: 1px solid #ccc;
+            border-radius: 0 4px 4px 4px;
+            min-height: 300px;
+            padding: 1rem;
+            background: #fff;
+        }
+        #markdown-view {
+            white-space: pre-wrap;
+            font-family: monospace;
+            font-size: 0.9rem;
+            line-height: 1.5;
+        }
+        #rendered-view {
+            line-height: 1.6;
+        }
+        #rendered-view img {
+            max-width: 100%;
+        }
+        .hidden {
+            display: none;
+        }
+        .examples {
+            margin-top: 0.5rem;
+            margin-bottom: 1rem;
+            font-size: 0.9rem;
+            color: #666;
+        }
+        .examples a {
+            cursor: pointer;
+        }
+        @media (max-width: 600px) {
+            .input-row {
+                flex-direction: column;
+            }
+        }
+    </style>
+</head>
+<body>
+    <h1>Wiki Text Only</h1>
+    <p class="subtitle">Extract clean text from any Wikipedia article as Markdown</p>
+
+    <div class="input-row">
+        <input type="text" id="url-input" placeholder="Enter a Wikipedia URL or article title, e.g. 'Python (programming language)'" />
+        <button id="fetch-btn">Extract</button>
+    </div>
+    <div class="examples">
+        Try: <a data-title="Ada Lovelace">Ada Lovelace</a> ·
+        <a data-title="Moon landing">Moon landing</a> ·
+        <a data-title="Turing machine">Turing machine</a>
+    </div>
+
+    <div id="status"></div>
+
+    <div id="output" class="hidden">
+        <div class="output-controls">
+            <button class="tab-btn active" data-view="markdown">Markdown</button>
+            <button class="tab-btn" data-view="rendered">Rendered</button>
+            <button id="copy-btn">Copy Markdown</button>
+        </div>
+        <div id="output-area">
+            <div id="markdown-view"></div>
+            <div id="rendered-view" class="hidden"></div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
+    <script>
+        const urlInput = document.getElementById('url-input');
+        const fetchBtn = document.getElementById('fetch-btn');
+        const status = document.getElementById('status');
+        const output = document.getElementById('output');
+        const markdownView = document.getElementById('markdown-view');
+        const renderedView = document.getElementById('rendered-view');
+        const copyBtn = document.getElementById('copy-btn');
+
+        let currentMarkdown = '';
+
+        // Example links
+        document.querySelectorAll('.examples a').forEach(a => {
+            a.addEventListener('click', () => {
+                urlInput.value = a.dataset.title;
+                fetchArticle();
+            });
+        });
+
+        // Tab switching
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                const view = btn.dataset.view;
+                markdownView.classList.toggle('hidden', view !== 'markdown');
+                renderedView.classList.toggle('hidden', view !== 'rendered');
+            });
+        });
+
+        // Copy button
+        copyBtn.addEventListener('click', async () => {
+            await navigator.clipboard.writeText(currentMarkdown);
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => copyBtn.textContent = orig, 1500);
+        });
+
+        // Enter key triggers fetch
+        urlInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter') fetchArticle();
+        });
+
+        fetchBtn.addEventListener('click', fetchArticle);
+
+        // Restore last input
+        const saved = localStorage.getItem('wiki-text-only-input');
+        if (saved) urlInput.value = saved;
+
+        // Check URL params
+        const params = new URLSearchParams(location.search);
+        if (params.get('q')) {
+            urlInput.value = params.get('q');
+            fetchArticle();
+        }
+
+        async function fetchArticle() {
+            const input = urlInput.value.trim();
+            if (!input) return;
+
+            localStorage.setItem('wiki-text-only-input', input);
+
+            // Extract article title from URL or use as-is
+            const title = parseTitleFromInput(input);
+            if (!title) {
+                showError('Could not parse a Wikipedia article title from that input.');
+                return;
+            }
+
+            showLoading(`Fetching "${title}"...`);
+
+            try {
+                // Use Wikipedia's REST API to get HTML
+                const lang = parseLangFromInput(input) || 'en';
+                const apiUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/html/${encodeURIComponent(title)}`;
+
+                const resp = await fetch(apiUrl);
+                if (!resp.ok) {
+                    if (resp.status === 404) {
+                        throw new Error(`Article "${title}" not found. Check the title and try again.`);
+                    }
+                    throw new Error(`Wikipedia API returned ${resp.status}`);
+                }
+
+                const html = await resp.text();
+                currentMarkdown = htmlToMarkdown(html, title);
+
+                markdownView.textContent = currentMarkdown;
+                renderedView.innerHTML = marked.parse(currentMarkdown);
+                output.classList.remove('hidden');
+                hideStatus();
+
+                // Update URL without reload
+                const url = new URL(location);
+                url.searchParams.set('q', input);
+                history.replaceState(null, '', url);
+
+            } catch (err) {
+                showError(err.message);
+            }
+        }
+
+        function parseTitleFromInput(input) {
+            // Full URL: https://en.wikipedia.org/wiki/Article_Name
+            try {
+                const url = new URL(input);
+                if (url.hostname.endsWith('wikipedia.org')) {
+                    const match = url.pathname.match(/\/wiki\/(.+)/);
+                    if (match) return decodeURIComponent(match[1].replace(/_/g, ' '));
+                }
+            } catch {
+                // Not a URL, treat as article title
+            }
+            // Bare title
+            return input;
+        }
+
+        function parseLangFromInput(input) {
+            try {
+                const url = new URL(input);
+                const match = url.hostname.match(/^(\w+)\.wikipedia\.org$/);
+                if (match) return match[1];
+            } catch {
+                // Not a URL
+            }
+            return null;
+        }
+
+        function htmlToMarkdown(html, title) {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(html, 'text/html');
+
+            // Remove unwanted elements
+            const removeSelectors = [
+                'style', 'script', 'link', 'meta',
+                'sup.reference', 'sup.noprint',
+                '.mw-editsection', '.mw-empty-elt',
+                '.navbox', '.catlinks', '.sistersitebox',
+                '.mw-authority-control', '.portal',
+                'table.infobox', 'table.sidebar',
+                '.noprint', '.mw-jump-link',
+                'figure', '.thumb', '.mw-file-element',
+                '.hatnote', '.shortdescription',
+                '.mw-indicators', '.mw-heading-indicator'
+            ];
+            doc.querySelectorAll(removeSelectors.join(',')).forEach(el => el.remove());
+
+            let md = `# ${title}\n\n`;
+            const body = doc.querySelector('body') || doc.documentElement;
+
+            // Walk through top-level sections
+            const children = body.children;
+            for (const child of children) {
+                md += processNode(child);
+            }
+
+            // Clean up excessive whitespace
+            md = md.replace(/\n{3,}/g, '\n\n').trim() + '\n';
+            return md;
+        }
+
+        function processNode(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                return node.textContent;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+            const tag = node.tagName.toLowerCase();
+
+            // Skip hidden elements
+            if (node.style.display === 'none' || node.hidden) return '';
+
+            // Headings
+            if (/^h[1-6]$/.test(tag)) {
+                const level = parseInt(tag[1]);
+                const text = getTextContent(node).trim();
+                if (!text) return '';
+                // Skip references/external links/see also sections if empty content follows
+                return '\n' + '#'.repeat(level) + ' ' + text + '\n\n';
+            }
+
+            // Paragraphs
+            if (tag === 'p') {
+                const text = inlineToMarkdown(node).trim();
+                if (!text) return '';
+                return text + '\n\n';
+            }
+
+            // Lists
+            if (tag === 'ul' || tag === 'ol') {
+                return processList(node, tag === 'ol', 0) + '\n';
+            }
+
+            // Definition lists
+            if (tag === 'dl') {
+                let result = '';
+                for (const child of node.children) {
+                    if (child.tagName === 'DT') {
+                        result += '**' + getTextContent(child).trim() + '**\n';
+                    } else if (child.tagName === 'DD') {
+                        result += ': ' + inlineToMarkdown(child).trim() + '\n';
+                    }
+                }
+                return result + '\n';
+            }
+
+            // Blockquote
+            if (tag === 'blockquote') {
+                const text = inlineToMarkdown(node).trim();
+                return text.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
+            }
+
+            // Pre/code blocks
+            if (tag === 'pre') {
+                return '```\n' + getTextContent(node).trim() + '\n```\n\n';
+            }
+
+            // Tables - convert to simple markdown tables
+            if (tag === 'table') {
+                return processTable(node);
+            }
+
+            // Sections / divs — recurse
+            if (tag === 'section' || tag === 'div' || tag === 'span') {
+                let result = '';
+                for (const child of node.childNodes) {
+                    result += processNode(child);
+                }
+                return result;
+            }
+
+            // Fallback: get text for unknown block elements
+            const blockTags = new Set(['article', 'aside', 'footer', 'header', 'main', 'nav', 'details', 'summary']);
+            if (blockTags.has(tag)) {
+                let result = '';
+                for (const child of node.childNodes) {
+                    result += processNode(child);
+                }
+                return result;
+            }
+
+            // Inline or unknown elements — extract text
+            const text = inlineToMarkdown(node).trim();
+            if (text) return text + '\n\n';
+            return '';
+        }
+
+        function inlineToMarkdown(node) {
+            let result = '';
+            for (const child of node.childNodes) {
+                if (child.nodeType === Node.TEXT_NODE) {
+                    result += child.textContent;
+                    continue;
+                }
+                if (child.nodeType !== Node.ELEMENT_NODE) continue;
+
+                const tag = child.tagName.toLowerCase();
+
+                if (tag === 'br') {
+                    result += '\n';
+                } else if (tag === 'b' || tag === 'strong') {
+                    const text = inlineToMarkdown(child);
+                    if (text.trim()) result += '**' + text.trim() + '**';
+                } else if (tag === 'i' || tag === 'em') {
+                    const text = inlineToMarkdown(child);
+                    if (text.trim()) result += '*' + text.trim() + '*';
+                } else if (tag === 'code') {
+                    result += '`' + getTextContent(child) + '`';
+                } else if (tag === 'a') {
+                    const text = inlineToMarkdown(child);
+                    const href = child.getAttribute('href');
+                    if (href && text.trim()) {
+                        // Make relative Wikipedia links absolute
+                        if (href.startsWith('./') || href.startsWith('/wiki/')) {
+                            const path = href.startsWith('./') ? '/wiki/' + href.slice(2) : href;
+                            result += '[' + text.trim() + '](https://en.wikipedia.org' + path + ')';
+                        } else if (href.startsWith('#')) {
+                            result += text; // Skip anchor-only links
+                        } else {
+                            result += '[' + text.trim() + '](' + href + ')';
+                        }
+                    } else {
+                        result += text;
+                    }
+                } else if (tag === 'sub') {
+                    result += inlineToMarkdown(child);
+                } else if (tag === 'sup') {
+                    result += inlineToMarkdown(child);
+                } else if (tag === 'span') {
+                    result += inlineToMarkdown(child);
+                } else {
+                    result += inlineToMarkdown(child);
+                }
+            }
+            return result;
+        }
+
+        function processList(node, ordered, depth) {
+            let result = '';
+            const indent = '  '.repeat(depth);
+            let index = 1;
+            for (const li of node.children) {
+                if (li.tagName !== 'LI') continue;
+                const prefix = ordered ? `${index}. ` : '- ';
+                // Separate inline text from nested lists
+                let text = '';
+                let nested = '';
+                for (const child of li.childNodes) {
+                    const ctag = child.tagName ? child.tagName.toLowerCase() : '';
+                    if (ctag === 'ul' || ctag === 'ol') {
+                        nested += processList(child, ctag === 'ol', depth + 1);
+                    } else if (child.nodeType === Node.TEXT_NODE) {
+                        text += child.textContent;
+                    } else if (child.nodeType === Node.ELEMENT_NODE) {
+                        text += inlineToMarkdown(child);
+                    }
+                }
+                const trimmed = text.trim();
+                if (trimmed || nested) {
+                    result += indent + prefix + trimmed + '\n';
+                    if (nested) result += nested;
+                }
+                index++;
+            }
+            return result;
+        }
+
+        function processTable(table) {
+            const rows = table.querySelectorAll('tr');
+            if (rows.length === 0) return '';
+
+            const data = [];
+            for (const row of rows) {
+                const cells = [];
+                for (const cell of row.querySelectorAll('th, td')) {
+                    cells.push(getTextContent(cell).trim().replace(/\|/g, '\\|').replace(/\n/g, ' '));
+                }
+                if (cells.some(c => c)) data.push(cells);
+            }
+            if (data.length === 0) return '';
+
+            // Normalize column count
+            const cols = Math.max(...data.map(r => r.length));
+            data.forEach(r => { while (r.length < cols) r.push(''); });
+
+            let md = '';
+            // Header
+            md += '| ' + data[0].join(' | ') + ' |\n';
+            md += '| ' + data[0].map(() => '---').join(' | ') + ' |\n';
+            // Body
+            for (let i = 1; i < data.length; i++) {
+                md += '| ' + data[i].join(' | ') + ' |\n';
+            }
+            return md + '\n';
+        }
+
+        function getTextContent(node) {
+            return node.textContent || '';
+        }
+
+        function showError(msg) {
+            status.textContent = msg;
+            status.className = 'error';
+        }
+
+        function showLoading(msg) {
+            status.textContent = msg;
+            status.className = 'loading';
+        }
+
+        function hideStatus() {
+            status.className = '';
+        }
+    </script>
+</body>
+</html>
