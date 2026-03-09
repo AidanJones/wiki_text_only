@@ -406,21 +406,7 @@
                 } else if (tag === 'code') {
                     result += '`' + getTextContent(child) + '`';
                 } else if (tag === 'a') {
-                    const text = inlineToMarkdown(child);
-                    const href = child.getAttribute('href');
-                    if (href && text.trim()) {
-                        // Make relative Wikipedia links absolute
-                        if (href.startsWith('./') || href.startsWith('/wiki/')) {
-                            const path = href.startsWith('./') ? '/wiki/' + href.slice(2) : href;
-                            result += '[' + text.trim() + '](https://en.wikipedia.org' + path + ')';
-                        } else if (href.startsWith('#')) {
-                            result += text; // Skip anchor-only links
-                        } else {
-                            result += '[' + text.trim() + '](' + href + ')';
-                        }
-                    } else {
-                        result += text;
-                    }
+                    result += inlineToMarkdown(child);
                 } else if (tag === 'sub') {
                     result += inlineToMarkdown(child);
                 } else if (tag === 'sup') {
