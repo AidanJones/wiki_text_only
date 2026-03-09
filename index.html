@@ -101,6 +101,18 @@
         .examples a {
             cursor: pointer;
         }
+        .options {
+            display: flex;
+            gap: 1.5rem;
+            margin-bottom: 1rem;
+        }
+        .options label {
+            display: flex;
+            align-items: center;
+            gap: 0.35rem;
+            font-size: 0.9rem;
+            cursor: pointer;
+        }
         @media (max-width: 600px) {
             .input-row {
                 flex-direction: column;
@@ -120,6 +132,11 @@
         Try: <a data-title="Ada Lovelace">Ada Lovelace</a> ·
         <a data-title="Moon landing">Moon landing</a> ·
         <a data-title="Turing machine">Turing machine</a>
+    </div>
+
+    <div class="options">
+        <label><input type="checkbox" id="opt-links"> Include links</label>
+        <label><input type="checkbox" id="opt-refs"> Include notes &amp; references</label>
     </div>
 
     <div id="status"></div>
@@ -145,6 +162,9 @@
         const markdownView = document.getElementById('markdown-view');
         const renderedView = document.getElementById('rendered-view');
         const copyBtn = document.getElementById('copy-btn');
+
+        const optLinks = document.getElementById('opt-links');
+        const optRefs = document.getElementById('opt-refs');
 
         let currentMarkdown = '';
 
@@ -222,7 +242,8 @@
                 }
 
                 const html = await resp.text();
-                currentMarkdown = htmlToMarkdown(html, title);
+                const opts = { includeLinks: optLinks.checked, includeRefs: optRefs.checked };
+                currentMarkdown = htmlToMarkdown(html, title, opts);
 
                 markdownView.textContent = currentMarkdown;
                 renderedView.innerHTML = marked.parse(currentMarkdown);
@@ -265,14 +286,13 @@
             return null;
         }
 
-        function htmlToMarkdown(html, title) {
+        function htmlToMarkdown(html, title, opts = {}) {
             const parser = new DOMParser();
             const doc = parser.parseFromString(html, 'text/html');
 
             // Remove unwanted elements
             const removeSelectors = [
                 'style', 'script', 'link', 'meta',
-                'sup.reference', 'sup.noprint',
                 '.mw-editsection', '.mw-empty-elt',
                 '.navbox', '.catlinks', '.sistersitebox',
                 '.mw-authority-control', '.portal',
@@ -282,7 +302,25 @@
                 '.hatnote', '.shortdescription',
                 '.mw-indicators', '.mw-heading-indicator'
             ];
+            if (!opts.includeRefs) {
+                removeSelectors.push('sup.reference', 'sup.noprint');
+            }
             doc.querySelectorAll(removeSelectors.join(',')).forEach(el => el.remove());
+
+            // If notes/references are excluded, remove those bottom sections
+            if (!opts.includeRefs) {
+                const refSectionIds = ['references', 'notes', 'footnotes', 'citations', 'external_links', 'further_reading', 'see_also'];
+                for (const section of doc.querySelectorAll('section')) {
+                    const heading = section.querySelector('h2, h3');
+                    if (heading) {
+                        const id = heading.id || '';
+                        const text = heading.textContent.trim().toLowerCase().replace(/\s+/g, '_');
+                        if (refSectionIds.includes(id) || refSectionIds.includes(text)) {
+                            section.remove();
+                        }
+                    }
+                }
+            }
 
             let md = `# ${title}\n\n`;
             const body = doc.querySelector('body') || doc.documentElement;
@@ -290,7 +328,7 @@
             // Walk through top-level sections
             const children = body.children;
             for (const child of children) {
-                md += processNode(child);
+                md += processNode(child, opts);
             }
 
             // Clean up excessive whitespace
@@ -298,7 +336,7 @@
             return md;
         }
 
-        function processNode(node) {
+        function processNode(node, opts = {}) {
             if (node.nodeType === Node.TEXT_NODE) {
                 return node.textContent;
             }
@@ -320,14 +358,14 @@
 
             // Paragraphs
             if (tag === 'p') {
-                const text = inlineToMarkdown(node).trim();
+                const text = inlineToMarkdown(node, opts).trim();
                 if (!text) return '';
                 return text + '\n\n';
             }
 
             // Lists
             if (tag === 'ul' || tag === 'ol') {
-                return processList(node, tag === 'ol', 0) + '\n';
+                return processList(node, tag === 'ol', 0, opts) + '\n';
             }
 
             // Definition lists
@@ -337,7 +375,7 @@
                     if (child.tagName === 'DT') {
                         result += '**' + getTextContent(child).trim() + '**\n';
                     } else if (child.tagName === 'DD') {
-                        result += ': ' + inlineToMarkdown(child).trim() + '\n';
+                        result += ': ' + inlineToMarkdown(child, opts).trim() + '\n';
                     }
                 }
                 return result + '\n';
@@ -345,7 +383,7 @@
 
             // Blockquote
             if (tag === 'blockquote') {
-                const text = inlineToMarkdown(node).trim();
+                const text = inlineToMarkdown(node, opts).trim();
                 return text.split('\n').map(l => '> ' + l).join('\n') + '\n\n';
             }
 
@@ -363,7 +401,7 @@
             if (tag === 'section' || tag === 'div' || tag === 'span') {
                 let result = '';
                 for (const child of node.childNodes) {
-                    result += processNode(child);
+                    result += processNode(child, opts);
                 }
                 return result;
             }
@@ -373,18 +411,18 @@
             if (blockTags.has(tag)) {
                 let result = '';
                 for (const child of node.childNodes) {
-                    result += processNode(child);
+                    result += processNode(child, opts);
                 }
                 return result;
             }
 
             // Inline or unknown elements — extract text
-            const text = inlineToMarkdown(node).trim();
+            const text = inlineToMarkdown(node, opts).trim();
             if (text) return text + '\n\n';
             return '';
         }
 
-        function inlineToMarkdown(node) {
+        function inlineToMarkdown(node, opts = {}) {
             let result = '';
             for (const child of node.childNodes) {
                 if (child.nodeType === Node.TEXT_NODE) {
@@ -398,29 +436,36 @@
                 if (tag === 'br') {
                     result += '\n';
                 } else if (tag === 'b' || tag === 'strong') {
-                    const text = inlineToMarkdown(child);
+                    const text = inlineToMarkdown(child, opts);
                     if (text.trim()) result += '**' + text.trim() + '**';
                 } else if (tag === 'i' || tag === 'em') {
-                    const text = inlineToMarkdown(child);
+                    const text = inlineToMarkdown(child, opts);
                     if (text.trim()) result += '*' + text.trim() + '*';
                 } else if (tag === 'code') {
                     result += '`' + getTextContent(child) + '`';
                 } else if (tag === 'a') {
-                    result += inlineToMarkdown(child);
-                } else if (tag === 'sub') {
-                    result += inlineToMarkdown(child);
-                } else if (tag === 'sup') {
-                    result += inlineToMarkdown(child);
-                } else if (tag === 'span') {
-                    result += inlineToMarkdown(child);
+                    const text = inlineToMarkdown(child, opts);
+                    if (opts.includeLinks && text.trim()) {
+                        let href = child.getAttribute('href') || '';
+                        if (href.startsWith('./')) {
+                            const lang = parseLangFromInput(urlInput.value) || 'en';
+                            href = `https://${lang}.wikipedia.org/wiki/${href.slice(2)}`;
+                        } else if (href.startsWith('/wiki/')) {
+                            const lang = parseLangFromInput(urlInput.value) || 'en';
+                            href = `https://${lang}.wikipedia.org${href}`;
+                        }
+                        result += href ? `[${text.trim()}](${href})` : text;
+                    } else {
+                        result += text;
+                    }
                 } else {
-                    result += inlineToMarkdown(child);
+                    result += inlineToMarkdown(child, opts);
                 }
             }
             return result;
         }
 
-        function processList(node, ordered, depth) {
+        function processList(node, ordered, depth, opts = {}) {
             let result = '';
             const indent = '  '.repeat(depth);
             let index = 1;
@@ -433,11 +478,11 @@
                 for (const child of li.childNodes) {
                     const ctag = child.tagName ? child.tagName.toLowerCase() : '';
                     if (ctag === 'ul' || ctag === 'ol') {
-                        nested += processList(child, ctag === 'ol', depth + 1);
+                        nested += processList(child, ctag === 'ol', depth + 1, opts);
                     } else if (child.nodeType === Node.TEXT_NODE) {
                         text += child.textContent;
                     } else if (child.nodeType === Node.ELEMENT_NODE) {
-                        text += inlineToMarkdown(child);
+                        text += inlineToMarkdown(child, opts);
                     }
                 }
                 const trimmed = text.trim();
