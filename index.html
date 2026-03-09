@@ -209,20 +209,34 @@
             showLoading(`Fetching "${title}"...`);
 
             try {
-                // Use Wikipedia's REST API to get HTML
+                // Use MediaWiki Action API (more reliable than REST API, explicit CORS support)
                 const lang = parseLangFromInput(input) || 'en';
-                const apiUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/html/${encodeURIComponent(title)}`;
+                const apiUrl = `https://${lang}.wikipedia.org/w/api.php?` + new URLSearchParams({
+                    action: 'parse',
+                    page: title,
+                    format: 'json',
+                    origin: '*',
+                    prop: 'text',
+                    disabletoc: '1',
+                    disableeditsection: '1',
+                });
 
                 const resp = await fetch(apiUrl);
                 if (!resp.ok) {
-                    if (resp.status === 404) {
-                        throw new Error(`Article "${title}" not found. Check the title and try again.`);
-                    }
-                    throw new Error(`Wikipedia API returned ${resp.status}`);
+                    throw new Error(`Wikipedia API returned HTTP ${resp.status}. Please try again.`);
                 }
 
-                const html = await resp.text();
-                currentMarkdown = htmlToMarkdown(html, title);
+                const data = await resp.json();
+                if (data.error) {
+                    if (data.error.code === 'missingtitle') {
+                        throw new Error(`Article "${title}" not found. Check the title and try again.`);
+                    }
+                    throw new Error(`Wikipedia API error: ${data.error.info}`);
+                }
+
+                const html = data.parse.text['*'];
+                const displayTitle = data.parse.title || title;
+                currentMarkdown = htmlToMarkdown(html, displayTitle);
 
                 markdownView.textContent = currentMarkdown;
                 renderedView.innerHTML = marked.parse(currentMarkdown);
